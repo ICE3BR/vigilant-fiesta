@@ -3,19 +3,38 @@ from __future__ import annotations
 import sqlite3
 from typing import Optional, List, Dict, Any
 
-from fastapi import FastAPI, HTTPException, Response, status
+from fastapi import FastAPI, HTTPException, Response, status, Query, Path
 from pydantic import BaseModel, Field
 
 
 DB_PATH = "mini_api.sqlite3"
 
-app = FastAPI(title="Mini API com SQLite")
+tags_metadata = [
+    {
+        "name": "Items",
+        "description": "Operações CRUD para itens do catálogo (exemplo didático com SQLite).",
+    }
+]
+
+app = FastAPI(
+    title="Mini API com SQLite",
+    version="1.0.0",
+    description="""
+API didática para estudar REST + CRUD usando FastAPI e SQLite.
+
+Inclui:
+- GET/POST/PUT/PATCH/DELETE
+- HEAD e OPTIONS (para estudo)
+- Exemplos no Swagger (request/response)
+""",
+    openapi_tags=tags_metadata,
+)
 
 
 # ---------- Banco (bem simples, sem ORM) ----------
 def get_conn() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row  # retorna linhas como dict-like
+    conn.row_factory = sqlite3.Row
     return conn
 
 
@@ -30,7 +49,6 @@ def init_db() -> None:
             active INTEGER NOT NULL DEFAULT 1
         )
         """)
-        # Seed opcional: só insere se estiver vazio
         cur = conn.execute("SELECT COUNT(*) AS c FROM items")
         count = cur.fetchone()["c"]
         if count == 0:
@@ -51,43 +69,100 @@ def on_startup() -> None:
     init_db()
 
 
-# ---------- Modelos ----------
-class ItemCreate(BaseModel):
-    name: str = Field(min_length=1)
+# ---------- Modelos (contrato bem definido) ----------
+class ItemOut(BaseModel):
+    id: int
+    name: str
     description: Optional[str] = None
-    price: float = Field(ge=0)
-    active: bool = True
+    price: float
+    active: bool
+
+    class Config:
+        json_schema_extra = {
+            "example": {
+                "id": 1,
+                "name": "Caderno",
+                "description": "Caderno universitário",
+                "price": 19.9,
+                "active": True,
+            }
+        }
+
+
+class ItemCreate(BaseModel):
+    name: str = Field(min_length=1, description="Nome do item", examples=["Lápis"])
+    description: Optional[str] = Field(default=None, description="Descrição do item", examples=["HB"])
+    price: float = Field(ge=0, description="Preço do item", examples=[1.5])
+    active: bool = Field(default=True, description="Se o item está ativo", examples=[True])
+
+    class Config:
+        json_schema_extra = {
+            "example": {
+                "name": "Lápis",
+                "description": "HB",
+                "price": 1.5,
+                "active": True,
+            }
+        }
 
 
 class ItemUpdatePut(BaseModel):
-    # PUT: substitui o recurso por completo
-    name: str = Field(min_length=1)
-    description: Optional[str] = None
-    price: float = Field(ge=0)
-    active: bool = True
+    name: str = Field(min_length=1, description="Nome do item")
+    description: Optional[str] = Field(default=None, description="Descrição do item")
+    price: float = Field(ge=0, description="Preço do item")
+    active: bool = Field(default=True, description="Se o item está ativo")
+
+    class Config:
+        json_schema_extra = {
+            "example": {
+                "name": "Caderno 10 matérias",
+                "description": "Novo",
+                "price": 25.0,
+                "active": True,
+            }
+        }
 
 
 class ItemUpdatePatch(BaseModel):
-    # PATCH: atualização parcial
-    name: Optional[str] = Field(default=None, min_length=1)
-    description: Optional[str] = None
-    price: Optional[float] = Field(default=None, ge=0)
-    active: Optional[bool] = None
+    name: Optional[str] = Field(default=None, min_length=1, description="Nome do item")
+    description: Optional[str] = Field(default=None, description="Descrição do item")
+    price: Optional[float] = Field(default=None, ge=0, description="Preço do item")
+    active: Optional[bool] = Field(default=None, description="Se o item está ativo")
 
 
-def row_to_item(row: sqlite3.Row) -> Dict[str, Any]:
-    return {
-        "id": row["id"],
-        "name": row["name"],
-        "description": row["description"],
-        "price": row["price"],
-        "active": bool(row["active"]),
+def row_to_item(row: sqlite3.Row) -> ItemOut:
+    return ItemOut(
+        id=row["id"],
+        name=row["name"],
+        description=row["description"],
+        price=row["price"],
+        active=bool(row["active"]),
+    )
+
+
+not_found_response = {
+    404: {
+        "description": "Item não encontrado",
+        "content": {"application/json": {"example": {"detail": "Item não encontrado"}}},
     }
+}
 
 
 # ---------- Rotas CRUD ----------
-@app.get("/items")
-def list_items(active: Optional[bool] = None) -> List[Dict[str, Any]]:
+@app.get(
+    "/items",
+    response_model=List[ItemOut],
+    tags=["Items"],
+    summary="Listar itens",
+    description="Retorna todos os itens. Permite filtrar por `active`.",
+)
+def list_items(
+    active: Optional[bool] = Query(
+        default=None,
+        description="Filtra por itens ativos/inativos",
+        examples=[True],
+    )
+) -> List[ItemOut]:
     with get_conn() as conn:
         if active is None:
             rows = conn.execute("SELECT * FROM items ORDER BY id").fetchall()
@@ -99,8 +174,16 @@ def list_items(active: Optional[bool] = None) -> List[Dict[str, Any]]:
     return [row_to_item(r) for r in rows]
 
 
-@app.get("/items/{item_id}")
-def get_item(item_id: int) -> Dict[str, Any]:
+@app.get(
+    "/items/{item_id}",
+    response_model=ItemOut,
+    tags=["Items"],
+    summary="Buscar item por ID",
+    responses=not_found_response,
+)
+def get_item(
+    item_id: int = Path(..., description="ID do item", examples=[1])
+) -> ItemOut:
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
     if not row:
@@ -108,8 +191,15 @@ def get_item(item_id: int) -> Dict[str, Any]:
     return row_to_item(row)
 
 
-@app.post("/items", status_code=status.HTTP_201_CREATED)
-def create_item(payload: ItemCreate) -> Dict[str, Any]:
+@app.post(
+    "/items",
+    response_model=ItemOut,
+    status_code=status.HTTP_201_CREATED,
+    tags=["Items"],
+    summary="Criar item",
+    description="Cria um novo item e retorna o recurso criado.",
+)
+def create_item(payload: ItemCreate) -> ItemOut:
     with get_conn() as conn:
         cur = conn.execute(
             "INSERT INTO items (name, description, price, active) VALUES (?, ?, ?, ?)",
@@ -120,13 +210,24 @@ def create_item(payload: ItemCreate) -> Dict[str, Any]:
     return row_to_item(row)
 
 
-@app.put("/items/{item_id}")
-def put_item(item_id: int, payload: ItemUpdatePut) -> Dict[str, Any]:
+@app.put(
+    "/items/{item_id}",
+    response_model=ItemOut,
+    tags=["Items"],
+    summary="Substituir item (PUT)",
+    description="Substitui o item inteiro. Se quiser, você pode manter a regra de criar se não existir.",
+    responses=not_found_response,  # se você optar por NÃO criar automaticamente
+)
+def put_item(
+    item_id: int = Path(..., description="ID do item", examples=[1]),
+    payload: ItemUpdatePut = ...,
+) -> ItemOut:
     with get_conn() as conn:
         exists = conn.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone()
         if not exists:
-            # opcional: criar se não existir (algumas APIs fazem isso)
-            cur = conn.execute(
+            # aqui você escolhe: ou cria, ou retorna 404
+            # raise HTTPException(status_code=404, detail="Item não encontrado")
+            conn.execute(
                 "INSERT INTO items (id, name, description, price, active) VALUES (?, ?, ?, ?, ?)",
                 (item_id, payload.name, payload.description, payload.price, 1 if payload.active else 0),
             )
@@ -140,8 +241,17 @@ def put_item(item_id: int, payload: ItemUpdatePut) -> Dict[str, Any]:
     return row_to_item(row)
 
 
-@app.patch("/items/{item_id}")
-def patch_item(item_id: int, payload: ItemUpdatePatch) -> Dict[str, Any]:
+@app.patch(
+    "/items/{item_id}",
+    response_model=ItemOut,
+    tags=["Items"],
+    summary="Atualizar item parcialmente (PATCH)",
+    responses=not_found_response,
+)
+def patch_item(
+    item_id: int = Path(..., description="ID do item", examples=[1]),
+    payload: ItemUpdatePatch = ...,
+) -> ItemOut:
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
         if not row:
@@ -149,10 +259,10 @@ def patch_item(item_id: int, payload: ItemUpdatePatch) -> Dict[str, Any]:
 
         current = row_to_item(row)
 
-        new_name = payload.name if payload.name is not None else current["name"]
-        new_desc = payload.description if payload.description is not None else current["description"]
-        new_price = payload.price if payload.price is not None else current["price"]
-        new_active = payload.active if payload.active is not None else current["active"]
+        new_name = payload.name if payload.name is not None else current.name
+        new_desc = payload.description if payload.description is not None else current.description
+        new_price = payload.price if payload.price is not None else current.price
+        new_active = payload.active if payload.active is not None else current.active
 
         conn.execute(
             "UPDATE items SET name=?, description=?, price=?, active=? WHERE id=?",
@@ -163,8 +273,14 @@ def patch_item(item_id: int, payload: ItemUpdatePatch) -> Dict[str, Any]:
     return row_to_item(row2)
 
 
-@app.delete("/items/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_item(item_id: int) -> Response:
+@app.delete(
+    "/items/{item_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["Items"],
+    summary="Remover item",
+    responses=not_found_response,
+)
+def delete_item(item_id: int = Path(..., description="ID do item", examples=[1])) -> Response:
     with get_conn() as conn:
         cur = conn.execute("DELETE FROM items WHERE id = ?", (item_id,))
         if cur.rowcount == 0:
@@ -172,18 +288,23 @@ def delete_item(item_id: int) -> Response:
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-# OPTIONS: FastAPI já responde automaticamente em muitos casos (CORS/preflight),
-# mas você pode criar um endpoint específico se quiser estudar:
-@app.options("/items")
+@app.options(
+    "/items",
+    tags=["Items"],
+    summary="Descobrir métodos suportados (OPTIONS)",
+    description="Exemplo didático: retorna header Allow.",
+)
 def options_items() -> Response:
-    # lista os métodos suportados neste recurso
     return Response(headers={"Allow": "GET,POST,OPTIONS,HEAD"})
 
 
-# HEAD: por padrão, FastAPI/Starlette costuma tratar HEAD como GET sem corpo.
-# Aqui um HEAD explícito (opcional) para estudar:
-@app.head("/items/{item_id}")
-def head_item(item_id: int) -> Response:
+@app.head(
+    "/items/{item_id}",
+    tags=["Items"],
+    summary="Checar se item existe (HEAD)",
+    responses=not_found_response,
+)
+def head_item(item_id: int = Path(..., description="ID do item", examples=[1])) -> Response:
     with get_conn() as conn:
         row = conn.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone()
     if not row:

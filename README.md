@@ -1,5 +1,3 @@
-
-
 # Rodar a API
 
 `uvicorn main:app --reload`
@@ -10,3 +8,5 @@ Abra no navegador:
 * ReDoc: `http://127.0.0.1:8000/redoc`
 
 ---
+
+1. Usar método: MVC
